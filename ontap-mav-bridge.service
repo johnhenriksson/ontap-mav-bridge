@@ -1,0 +1,20 @@
+[Unit]
+Description=ONTAP multi-admin verification requests to Mattermost (ontap-mav-bridge)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ontap-mav
+Group=ontap-mav
+EnvironmentFile=/etc/ontap-mav-bridge/bridge.env
+ExecStart=/opt/ontap-mav-bridge/venv/bin/python -u /opt/ontap-mav-bridge/ontap-mav-bridge.py
+StateDirectory=ontap-mav-bridge
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

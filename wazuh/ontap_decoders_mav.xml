@@ -1,0 +1,10 @@
+<!--
+  Decoder for ontap-mav-bridge events (JSON after the program name), sent to Wazuh's syslog listener:
+    <134>Dec  3 09:00:00 adm-jump-01 mav-bridge: {"event": "request", "index": 3, "requester": "CORP\\a.berg", ...}
+  Copy to /var/ossec/etc/decoders/ next to ontap_decoders.xml. The file name sorts after it on purpose.
+  Note: the bridge sends the account as "requester", because Wazuh maps a JSON field called "user" to dstuser.
+-->
+<decoder name="mav-bridge">
+  <program_name>^mav-bridge$</program_name>
+  <plugin_decoder>JSON_Decoder</plugin_decoder>
+</decoder>

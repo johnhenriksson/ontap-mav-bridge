@@ -1,0 +1,106 @@
+<!--
+  ONTAP multi-admin verification (MAV) rules for Wazuh. Needs ontap_decoders.xml + ontap_rules.xml (audit rules
+  100519/100520) and ontap_decoders_mav.xml. Copy to /var/ossec/etc/rules/; the file name must sort AFTER
+  ontap_rules.xml, because these rules build on it. IDs 100530-100545; change them if they clash with yours.
+
+  100530-100537  from ONTAP's audit log: held commands, requests, approvals, vetoes, attempts to weaken MAV, retries
+  100540-100545  from ontap-mav-bridge: its verdict per request and the outcome
+  ontap-mav-bridge reads the source address of a request from rules 100530/31/34/36/37 (WAZUH_AUDIT_RULE_IDS).
+-->
+<group name="netapp,ontap,mav,">
+
+  <!-- A protected command was stopped and turned into an approval request. The bridge reads the source address from this alert. -->
+  <rule id="100530" level="6">
+    <if_sid>100519,100520</if_sid>
+    <field name="ontap.result" type="pcre2">requires approval</field>
+    <description>ONTAP held a protected command for approval: $(ontap.user) ran $(ontap.command)</description>
+  </rule>
+
+  <rule id="100531" level="5">
+    <if_sid>100519,100520</if_sid>
+    <field name="ontap.command" type="pcre2">^security multi-admin-verify request create </field>
+    <field name="ontap.result" type="pcre2">^Success</field>
+    <description>ONTAP approval request created by $(ontap.user)</description>
+  </rule>
+
+  <rule id="100532" level="6">
+    <if_sid>100519,100520</if_sid>
+    <field name="ontap.command" type="pcre2">^security multi-admin-verify request approve |^PATCH /api/security/multi-admin-verify/requests/\d+ : .*"approved"</field>
+    <field name="ontap.result" type="pcre2">^Success</field>
+    <description>ONTAP approval request approved by $(ontap.user)</description>
+  </rule>
+
+  <rule id="100533" level="9">
+    <if_sid>100519,100520</if_sid>
+    <field name="ontap.command" type="pcre2">^security multi-admin-verify request veto |^PATCH /api/security/multi-admin-verify/requests/\d+ : .*"vetoed"</field>
+    <field name="ontap.result" type="pcre2">^Success</field>
+    <description>ONTAP approval request vetoed by $(ontap.user)</description>
+  </rule>
+
+  <rule id="100534" level="12">
+    <if_sid>100519,100520</if_sid>
+    <field name="ontap.command" type="pcre2">^security multi-admin-verify (modify|rule delete|approval-group (modify|delete|replace))</field>
+    <field name="ontap.result" type="pcre2" negate="yes">^Pending</field>
+    <description>Attempt to weaken ONTAP multi-admin verification by $(ontap.user): $(ontap.command)</description>
+    <mitre><id>T1562</id></mitre>
+  </rule>
+
+  <rule id="100535" level="10">
+    <if_sid>100519,100520</if_sid>
+    <field name="ontap.result" type="pcre2">has been vetoed</field>
+    <description>$(ontap.user) retried a command that was vetoed: $(ontap.command)</description>
+  </rule>
+
+  <!-- Any command that MAV protects here (indexed, so the bridge can find where a request came from) -->
+  <rule id="100536" level="4">
+    <if_sid>100519,100520</if_sid>
+    <field name="ontap.command" type="pcre2">^(volume delete|volume snapshot delete|volume snapshot autodelete modify|security anti-ransomware volume (disable|pause)|DELETE /api/storage/volumes/)</field>
+    <field name="ontap.result" type="pcre2" negate="yes">^Pending</field>
+    <description>ONTAP protected command by $(ontap.user): $(ontap.command) ($(ontap.result))</description>
+  </rule>
+
+  <rule id="100537" level="3">
+    <if_sid>100519,100520</if_sid>
+    <field name="ontap.command" type="pcre2">^(volume delete|volume snapshot delete|volume snapshot autodelete modify|security anti-ransomware volume (disable|pause)|security multi-admin-verify modify|DELETE /api/storage/volumes/)</field>
+    <field name="ontap.result" type="pcre2">^Pending</field>
+    <description>ONTAP protected command started by $(ontap.user): $(ontap.command)</description>
+  </rule>
+
+  <!-- From mav-bridge -->
+  <rule id="100540" level="3">
+    <decoded_as>mav-bridge</decoded_as>
+    <description>mav-bridge: $(event) for ONTAP request $(index)</description>
+  </rule>
+
+  <rule id="100541" level="4">
+    <if_sid>100540</if_sid>
+    <field name="verdict">^matches_change$</field>
+    <description>ONTAP change request by $(requester) matches approved $(change): $(operation)</description>
+  </rule>
+
+  <rule id="100542" level="12">
+    <if_sid>100540</if_sid>
+    <field name="verdict">^no_approved_change$</field>
+    <description>ONTAP destructive request without an approved change: $(requester) from $(srchost): $(operation)</description>
+    <mitre><id>T1490</id><id>T1078</id></mitre>
+  </rule>
+
+  <rule id="100543" level="14" frequency="3" timeframe="600">
+    <if_matched_sid>100542</if_matched_sid>
+    <same_field>requester</same_field>
+    <description>Possible compromised storage admin: $(requester) made 3 destructive ONTAP requests without a change</description>
+    <mitre><id>T1078</id><id>T1490</id></mitre>
+  </rule>
+
+  <rule id="100544" level="10">
+    <if_sid>100540</if_sid>
+    <field name="event">^vetoed$</field>
+    <description>ONTAP request $(index) by $(requester) vetoed by $(by): $(operation)</description>
+  </rule>
+
+  <rule id="100545" level="5">
+    <if_sid>100540</if_sid>
+    <field name="event">^executed$</field>
+    <description>ONTAP request $(index) by $(requester) approved by $(by) and executed ($(change))</description>
+  </rule>
+</group>

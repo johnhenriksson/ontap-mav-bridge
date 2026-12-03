@@ -1,0 +1,58 @@
+# ONTAP setup for ontap-mav-bridge (tested on ONTAP 9.19.1). Replace the example names with yours:
+#   cluster1        your cluster          svm_files   the storage VM to protect
+#   CORP            your AD domain        wazuh.example.com   your Wazuh manager
+# Run as a cluster admin. ORDER MATTERS: once MAV is enabled (step 4), changing rules or approval groups needs approval too.
+
+# ---------------------------------------------------------------------------------------------------------------
+# 1. Admins log in with their own AD accounts (not a shared "admin"), so every request and approval has a name on it.
+#    The domain tunnel lets cluster logins authenticate against AD through a storage VM that is already joined.
+cluster1::> security login domain-tunnel create -vserver svm_files
+
+cluster1::> security login create -user-or-group-name CORP\a.berg -application ssh  -authentication-method domain -role admin
+cluster1::> security login create -user-or-group-name CORP\a.berg -application http -authentication-method domain -role admin
+cluster1::> security login create -user-or-group-name CORP\s.lind -application ssh  -authentication-method domain -role admin
+cluster1::> security login create -user-or-group-name CORP\s.lind -application http -authentication-method domain -role admin
+cluster1::> security login create -user-or-group-name CORP\k.ek   -application ssh  -authentication-method domain -role admin
+cluster1::> security login create -user-or-group-name CORP\k.ek   -application http -authentication-method domain -role admin
+
+# ---------------------------------------------------------------------------------------------------------------
+# 2. Who can approve. A requester can never approve their own request.
+#    -email is optional: ONTAP then mails the group itself (needs `event config modify -mail-server ...`).
+cluster1::> security multi-admin-verify approval-group create -name storage-approvers -approvers CORP\s.lind,CORP\k.ek
+
+# ---------------------------------------------------------------------------------------------------------------
+# 3. What needs approval: the commands an attacker (or a mistake) uses to destroy data and recovery points.
+#    -query scopes a rule; leave it out to protect the command on every storage VM.
+cluster1::> security multi-admin-verify rule create -operation "volume delete"                           -query "-vserver svm_files"
+cluster1::> security multi-admin-verify rule create -operation "volume snapshot delete"                  -query "-vserver svm_files"
+cluster1::> security multi-admin-verify rule create -operation "volume snapshot autodelete modify"       -query "-vserver svm_files"
+cluster1::> security multi-admin-verify rule create -operation "security anti-ransomware volume disable" -query "-vserver svm_files"
+cluster1::> security multi-admin-verify rule create -operation "security anti-ransomware volume pause"   -query "-vserver svm_files"
+#    (`volume offline` can't be a rule. ONTAP also has built-in rules that protect MAV's own settings.)
+
+# ---------------------------------------------------------------------------------------------------------------
+# 4. Switch it on: one approver from the group, requests expire after an hour if nobody acts.
+cluster1::> security multi-admin-verify modify -approval-groups storage-approvers -required-approvers 1 -approval-expiry 1h -execution-expiry 1h -enabled true
+cluster1::> security multi-admin-verify rule show
+
+# ---------------------------------------------------------------------------------------------------------------
+# 5. A read-only account for the bridge. It can see requests, rules, approval groups and volumes. It can't approve.
+cluster1::> security login role create -role mav_reader -cmddirname "security multi-admin-verify" -access readonly
+cluster1::> security login role create -role mav_reader -cmddirname "volume" -access readonly
+cluster1::> security login create -user-or-group-name mav_bridge -application http -authentication-method password -role mav_reader
+
+# ---------------------------------------------------------------------------------------------------------------
+# 6. ONTAP's audit log to Wazuh: every command, every request, approval and veto, with the user and source address.
+cluster1::> cluster log-forwarding create -destination wazuh.example.com -port 514 -protocol tcp-unencrypted -facility user
+#    (tcp-encrypted if your syslog receiver does TLS)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Daily use
+#   A protected command asks to create a request:   "Do you want to create a request for this operation? {y|n}"
+#   File one up front, with the change number:
+cluster1::> security multi-admin-verify request create -operation "volume delete" -query "-vserver svm_files -volume old_archive" -comment "CHG 1043"
+#   Approvers: System Manager > Events & jobs > Multi-admin requests (Approve / Reject), or
+cluster1::> security multi-admin-verify request approve -index 3
+cluster1::> security multi-admin-verify request veto -index 3
+#   After approval the requester runs the command again (or the approver uses `request approve -execute-on-approval true`).
+#   Only the requester can delete their own pending request.
